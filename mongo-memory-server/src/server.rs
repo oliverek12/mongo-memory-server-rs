@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use regex::Regex;
 use semver::Version;
 use tempfile::TempDir;
@@ -214,12 +215,14 @@ impl MongoServer {
         .open("/dev/null")
         .unwrap();
        write!(file, "here1");
-       loop {
-           let status = self.status.lock().unwrap();
-           if *status == MongoServerStatus::Ready {
-               break;
-            }
-        }
+       // Check every 10 ms until mongod is ready.
+       while !self.is_running() {
+           // Return an error if mongod exits first, for example when its port is taken.
+           if let Some(exit) = self.child.as_mut().unwrap().try_wait()? {
+               return Err(std::io::Error::other(format!("mongod exited before it was ready: {exit}")).into());
+           }
+           thread::sleep(Duration::from_millis(10));
+       }
         write!(file, "here2");
         
 
@@ -267,6 +270,8 @@ fn listen_on_events(child: &mut Child, status: Arc<Mutex<MongoServerStatus>>) {
             let mut stdout_buf = String::new();
 
             match stdout_reader.read_line(&mut stdout_buf) {
+                // 0 bytes means mongod has exited, so stop reading.
+                Ok(0) => break,
                 Ok(_) => stdout_handler(stdout_buf, status.clone()),
                 Err(_) => unreachable!(),
             }
